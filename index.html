@@ -326,7 +326,7 @@ function spawnItem(){
   slot.x = margin + Math.random() * (W - margin * 2);
   slot.y = -r - Math.random() * 80;
   slot.vx = (Math.random() - .5) * (type === TYPE_SPICE ? 140 : 40);
-  slot.vy = 120 + Math.random() * 70;
+  slot.vy = 85 + Math.random() * 55;
   slot.face = FOODS[(Math.random() * FOODS.length) | 0];
   slot.rot = Math.random() * 6.283;
   slot.rotV = (Math.random() - .5) * 4;
@@ -390,7 +390,7 @@ function updateRings(dt){
 /* ---------------- 状态 ---------------- */
 let running = false, mode = 'cam';          // 'cam' | 'demo'
 let score = 0, roundStart = 0, timeLeft = ROUND_MS;
-let mouthOpen = 0, mouthX = 0, mouthY = 0, mouthW = 120;
+let lipRatio = 0, mouthOpen = 0, mouthX = 0, mouthY = 0, mouthW = 120;
 let smiling = 0;
 let cheekL = 0, cheekR = 0;                 // 腮帮囤货量 0..1
 let spiceT = 0, blackT = 0, flash = 0;
@@ -399,7 +399,7 @@ let spawnT = 0, gameOver = false;
 
 /* ---------------- 传感：迟滞 ---------------- */
 let jawOn = false;
-const JAW_IN = 0.30, JAW_OUT = 0.18;
+const JAW_IN = 0.18, JAW_OUT = 0.09;
 
 /* ---------------- 模型 ---------------- */
 let landmarker = null, modelReady = false;
@@ -472,7 +472,16 @@ let lm = null;
 function detect(ts){
   let res;
   if (detOnCanvas){
-    detCtx.drawImage(video, 0, 0, DET_W, DET_H);
+    // 关键：按视频真实比例等比缩放，长边不超过 320。
+    // 手机前置常给 480×640 竖屏流，硬压成 320×240 会把人脸横向拉宽 1.8 倍，
+    // 模型检不到脸或关键点乱跳——这正是"电脑能跑、手机不行"的主因。
+    const vwv = video.videoWidth || 640, vhv = video.videoHeight || 480;
+    const k = Math.min(1, DET_W / Math.max(vwv, vhv));
+    const dw = Math.max(32, Math.round(vwv * k)), dh = Math.max(32, Math.round(vhv * k));
+    if (detCanvas.width !== dw || detCanvas.height !== dh){
+      detCanvas.width = dw; detCanvas.height = dh;
+    }
+    detCtx.drawImage(video, 0, 0, dw, dh);
     try { res = landmarker.detectForVideo(detCanvas, ts); }
     catch(e){ detOnCanvas = false; res = landmarker.detectForVideo(video, ts); }
   } else {
@@ -497,16 +506,24 @@ function detect(ts){
   const dx = mapX(cl.x) - mapX(cr.x), dy = mapY(cl.y) - mapY(cr.y);
   mouthW = Math.hypot(dx, dy);
 
-  const cats = res.faceBlendshapes?.[0]?.categories;
-  if (!cats) return;
+  // 张嘴判定：混合信号。blendshape 在某些手机上拿不到或不准，
+  // 所以再算一条几何信号（上下内唇间距 / 脸宽），两者取大，任一条过阈值就算张嘴。
   let jaw = 0, sm = 0;
-  for (let i = 0; i < cats.length; i++){
-    const n = cats[i].categoryName;
-    if (n === 'jawOpen') jaw = cats[i].score;
-    else if (n === 'mouthSmileLeft') sm += cats[i].score * .5;
-    else if (n === 'mouthSmileRight') sm += cats[i].score * .5;
+  const cats = res.faceBlendshapes?.[0]?.categories;
+  if (cats){
+    for (let i = 0; i < cats.length; i++){
+      const n = cats[i].categoryName;
+      if (n === 'jawOpen') jaw = cats[i].score;
+      else if (n === 'mouthSmileLeft') sm += cats[i].score * .5;
+      else if (n === 'mouthSmileRight') sm += cats[i].score * .5;
+    }
   }
-  mouthOpen = jaw; smiling = sm;
+  const fw = Math.hypot(mapX(lm[454].x) - mapX(lm[234].x), mapY(lm[454].y) - mapY(lm[234].y)) || 1;
+  const lipGap = Math.hypot(mapX(lm[13].x) - mapX(lm[14].x), mapY(lm[13].y) - mapY(lm[14].y)) / fw;
+  // 几何信号折算成和 blendshape 同量级的分数：闭嘴约 0.03，张大嘴约 0.10
+  const jawGeo = Math.max(0, Math.min(1, (lipGap - .042) / .055));
+  if (!cats) jaw = jawGeo;            // 只有拿不到 blendshape 时才用几何信号兜底
+  mouthOpen = jaw; smiling = sm; lipRatio = lipGap;
 
   if (!jawOn && jaw >= JAW_IN) jawOn = true;
   else if (jawOn && jaw <= JAW_OUT) jawOn = false;
@@ -639,7 +656,7 @@ function update(dt, now){
   if (timeLeft <= 0){ timeLeft = 0; endRound(); return; }
 
   const p = 1 - timeLeft / ROUND_MS;              // 0 → 1 进度
-  const interval = 980 - 380 * p;                  // 落物间隔：越到后面越密
+  const interval = 1180 - 420 * p;                  // 落物间隔：越到后面越密
   spawnT -= dt * 1000;
   if (spawnT <= 0){ spawnT = interval; spawnItem(); }
 
@@ -649,7 +666,7 @@ function update(dt, now){
 
   for (const it of items){
     if (!it.on) continue;
-    it.vy += 460 * dt;
+    it.vy += 320 * dt;
     it.x += it.vx * dt;
     it.y += it.vy * dt;
     it.rot += it.rotV * dt;
@@ -1703,7 +1720,7 @@ function render(dt){
     ctx.font = '600 10px ui-monospace, monospace';
     ctx.fillStyle = 'rgba(255,255,255,.55)';
     ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
-    ctx.fillText('BUILD 46 · 胡须可见/腮红下移', W - 10, H - 8);
+    ctx.fillText('BUILD 48 · 检测按视频比例缩放', W - 10, H - 8);
   }
 
   // 5) 暗角
@@ -1731,7 +1748,8 @@ if (location.search.includes('debug=1')){
     get mode(){return mode}, set mode(v){mode=v},
     setScore(v){ score=v; },
     feed(kind){ const t = kind==='star' ? 1 : (kind==='storm' ? 2 : 0); catchItem({ on:true, x:mouthX, y:mouthY, r:18, face:kind||'mars', type:t }); },
-    get glOk(){return glOk}, get fps(){return fps}, get wcost(){return warpCost}, get dpr(){return DPR}, get warp(){return [warpCalls, warpHit]}, get cheekNow(){return [cheekL, cheekR]}
+    get glOk(){return glOk}, get fps(){return fps}, get wcost(){return warpCost}, get dpr(){return DPR}, get warp(){return [warpCalls, warpHit]}, get cheekNow(){return [cheekL, cheekR]},
+    get jaw(){return mouthOpen}, get lip(){return lipRatio}, get open(){return jawOn}, get mouth(){return [mouthX, mouthY, mouthW]}
   };
 }
 
@@ -1767,7 +1785,10 @@ function loop(now){
   if (now - fpsT > 500){
     fps = Math.round(fpsN * 1000 / (now - fpsT));
     fpsT = now; fpsN = 0;
-    meterEl.innerHTML = `FPS ${fps}<br>检测 ${detMs.toFixed(1)} ms`;
+    const dbg = location.search.includes('debug=1')
+      ? `<br>张口 ${mouthOpen.toFixed(2)}<br>唇距 ${lipRatio.toFixed(3)}<br>${jawOn ? '张嘴' : '闭嘴'}<br>视频 ${video.videoWidth}×${video.videoHeight}`
+      : '';
+    meterEl.innerHTML = `FPS ${fps}<br>检测 ${detMs.toFixed(1)} ms` + dbg;
   }
 }
 
@@ -1777,7 +1798,7 @@ async function boot(kind){
     mode = 'demo';
     gate.classList.add('hide');
     setTimeout(() => gate.remove(), 500);
-    tipsEl.textContent = '演示模式 · 不用摄像头也能看 · 构建 46';
+    tipsEl.textContent = '演示模式 · 不用摄像头也能看 · 构建 48';
     startRound();
     prev = performance.now();
     cancelAnimationFrame(raf);
